@@ -26,9 +26,9 @@ typedef void *allocator_block;
 
 typedef struct block_header {
     size_t size;
-    struct block_header *next_free;
     void *owner;
     allocator_block_state state;
+    size_t padding;
 } block_header;
 
 typedef struct allocator {
@@ -36,7 +36,6 @@ typedef struct allocator {
     deallocate_implementation deallocate;
     size_t data_offset;
     size_t data_size;
-    block_header *free_list;
     allocator_fit_mode fit_mode;
 } allocator;
 
@@ -46,38 +45,30 @@ static size_t round_up_pow2(size_t x) {
     return p;
 }
 
-static size_t block_offset(const allocator *a, const block_header *b) {
-    return (size_t)((uintptr_t)b - ((uintptr_t)a + a->data_offset));
-}
-
 static block_header *header_at(const allocator *a, size_t offset) {
     return (block_header *)((char *)a + a->data_offset + offset);
 }
 
-static void list_remove(allocator *a, block_header *target) {
-    block_header **link = &a->free_list;
-    while (*link && *link != target) link = &(*link)->next_free;
-    if (*link) *link = target->next_free;
-}
-
-static block_header *find_free_at(allocator *a, size_t offset, size_t size) {
-    block_header *b;
-    for (b = a->free_list; b; b = b->next_free)
-        if (b->size == size && block_offset(a, b) == offset) return b;
-    return NULL;
+static block_header *find_block_at(allocator *a, size_t offset) {
+    size_t current = 0;
+    while (current < offset) current += header_at(a, current)->size;
+    return current == offset ? header_at(a, offset) : NULL;
 }
 
 static block_header *find_free_block(allocator *a, size_t size) {
     block_header *best = NULL;
-    block_header *b;
+    size_t offset = 0;
 
-    for (b = a->free_list; b; b = b->next_free) {
-        if (b->size < size) continue;
-        if (a->fit_mode == ALLOCATOR_FIT_MODE_FIRST) return b;
-        if (!best ||
-            (a->fit_mode == ALLOCATOR_FIT_MODE_BEST && b->size < best->size) ||
-            (a->fit_mode == ALLOCATOR_FIT_MODE_WORST && b->size > best->size))
-            best = b;
+    while (offset < a->data_size) {
+        block_header *b = header_at(a, offset);
+        if (b->state == ALLOCATOR_BLOCK_STATE_ANCILLARY && b->size >= size) {
+            if (a->fit_mode == ALLOCATOR_FIT_MODE_FIRST) return b;
+            if (!best ||
+                (a->fit_mode == ALLOCATOR_FIT_MODE_BEST && b->size < best->size) ||
+                (a->fit_mode == ALLOCATOR_FIT_MODE_WORST && b->size > best->size))
+                best = b;
+        }
+        offset += b->size;
     }
     return best;
 }
@@ -101,15 +92,13 @@ int allocator_init(allocator_context init_context, allocator_context *to_init,
     a->deallocate = deallocate;
     a->data_offset = data_offset;
     a->data_size = data_size;
-    a->free_list = NULL;
     a->fit_mode = initial_fit_mode;
 
     first = header_at(a, 0);
     first->size = data_size;
-    first->next_free = NULL;
     first->owner = a;
     first->state = ALLOCATOR_BLOCK_STATE_ANCILLARY;
-    a->free_list = first;
+    first->padding = 0;
     *to_init = a;
     return 0;
 }
@@ -135,21 +124,19 @@ int allocator_malloc(allocator_context context, size_t block_size,
     block = find_free_block(a, rounded);
     if (!block) return -1;
 
-    list_remove(a, block);
     while (block->size / 2 >= rounded) {
         size_t half = block->size / 2;
         block_header *right = (block_header *)((char *)block + half);
         right->size = half;
-        right->next_free = a->free_list;
         right->owner = a;
         right->state = ALLOCATOR_BLOCK_STATE_ANCILLARY;
-        a->free_list = right;
+        right->padding = 0;
         block->size = half;
     }
 
-    block->next_free = NULL;
     block->owner = a;
     block->state = ALLOCATOR_BLOCK_STATE_OCCUPIED;
+    block->padding = 0;
     *result_target = (char *)block + sizeof(block_header);
     return 0;
 }
@@ -178,9 +165,9 @@ int allocator_free(allocator_context context, allocator_block *to_deallocate) {
         block_header *buddy;
 
         if (buddy_offset + size > a->data_size) break;
-        buddy = find_free_at(a, buddy_offset, size);
-        if (!buddy) break;
-        list_remove(a, buddy);
+        buddy = find_block_at(a, buddy_offset);
+        if (!buddy || buddy->state != ALLOCATOR_BLOCK_STATE_ANCILLARY ||
+            buddy->size != size) break;
         if (buddy_offset < offset) {
             offset = buddy_offset;
             block = buddy;
@@ -190,8 +177,7 @@ int allocator_free(allocator_context context, allocator_block *to_deallocate) {
 
     block->owner = a;
     block->state = ALLOCATOR_BLOCK_STATE_ANCILLARY;
-    block->next_free = a->free_list;
-    a->free_list = block;
+    block->padding = 0;
     *to_deallocate = NULL;
     return 0;
 }
