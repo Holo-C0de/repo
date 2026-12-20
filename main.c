@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MAX_HANDLES 64
+
 typedef struct Allocator Allocator;
 typedef struct PersonArray PersonArray;
 
@@ -15,7 +17,10 @@ enum
 Allocator *allocator_create(size_t size, int fit);
 void allocator_destroy(Allocator *allocator);
 int allocator_set_fit(Allocator *allocator, int fit);
+void *allocator_alloc(Allocator *allocator, size_t size);
+int allocator_release(Allocator *allocator, void *block);
 void allocator_dump(const Allocator *allocator);
+void allocator_stat(const Allocator *allocator);
 
 PersonArray *person_array_create(Allocator *allocator);
 int person_array_add(PersonArray *array, const char *id, const char *name,
@@ -38,10 +43,13 @@ static int parse_fit(const char *text)
 static void print_commands(void)
 {
     puts("Commands:");
+    puts("  alloc <size>");
+    puts("  free <n>");
     puts("  add <id> <name> <surname> <dd.MM.yyyy>");
     puts("  remove <id>");
     puts("  print");
     puts("  dump");
+    puts("  stat");
     puts("  fit <first|best|worst>");
     puts("  help");
     puts("  quit");
@@ -57,8 +65,10 @@ int main(int argc, char **argv)
 {
     Allocator *allocator;
     PersonArray *people;
+    void *handles[MAX_HANDLES] = { 0 };
     char line[256];
     size_t memory_size;
+    size_t i;
     int fit;
 
     if (argc != 3)
@@ -98,7 +108,43 @@ int main(int argc, char **argv)
             break;
         line[strcspn(line, "\r\n")] = '\0';
 
-        if (strncmp(line, "add ", 4) == 0)
+        if (strncmp(line, "alloc ", 6) == 0)
+        {
+            size_t size = (size_t)strtoull(line + 6, NULL, 10);
+            void *block = allocator_alloc(allocator, size);
+            if (!block)
+            {
+                puts("Could not allocate block");
+                continue;
+            }
+            for (i = 0; i < MAX_HANDLES && handles[i]; ++i)
+                ;
+            if (i == MAX_HANDLES)
+            {
+                allocator_release(allocator, block);
+                puts("No free handle slots");
+                continue;
+            }
+            handles[i] = block;
+            printf("Allocated block #%zu\n", i);
+        }
+        else if (strncmp(line, "free ", 5) == 0)
+        {
+            size_t index = (size_t)strtoull(line + 5, NULL, 10);
+            if (index >= MAX_HANDLES || !handles[index])
+            {
+                puts("No such block");
+                continue;
+            }
+            if (allocator_release(allocator, handles[index]) != 0)
+            {
+                puts("Could not free block");
+                continue;
+            }
+            handles[index] = NULL;
+            printf("Freed block #%zu\n", index);
+        }
+        else if (strncmp(line, "add ", 4) == 0)
         {
             char id[64], name[64], surname[64];
             int day, month, year;
@@ -129,6 +175,10 @@ int main(int argc, char **argv)
         {
             allocator_dump(allocator);
         }
+        else if (strcmp(line, "stat") == 0)
+        {
+            allocator_stat(allocator);
+        }
         else if (strncmp(line, "fit ", 4) == 0)
         {
             int new_fit = parse_fit(line + 4);
@@ -150,6 +200,9 @@ int main(int argc, char **argv)
     }
 
     person_array_destroy(people);
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i])
+            allocator_release(allocator, handles[i]);
     allocator_destroy(allocator);
     return 0;
 }

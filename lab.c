@@ -227,6 +227,50 @@ static int free_block(Allocator *allocator, void *pointer)
     return 0;
 }
 
+void *allocator_alloc(Allocator *allocator, size_t size)
+{
+    return alloc_block(allocator, size);
+}
+
+int allocator_release(Allocator *allocator, void *block)
+{
+    return free_block(allocator, block);
+}
+
+void allocator_stat(const Allocator *allocator)
+{
+    const char *data;
+    size_t offset = 0;
+    size_t occupied = 0;
+    size_t free_bytes = 0;
+    size_t largest_free = 0;
+
+    if (!allocator)
+        return;
+
+    data = (const char *)allocator->memory + allocator->data_offset;
+    while (offset < allocator->data_size)
+    {
+        const Block *block = (const Block *)(data + offset);
+        size_t usable = block->size - HEADER_SIZE;
+        if (block->free)
+        {
+            free_bytes += usable;
+            if (usable > largest_free)
+                largest_free = usable;
+        }
+        else
+        {
+            occupied += usable;
+        }
+        offset += block->size;
+    }
+
+    printf("Occupied: %zu bytes\n", occupied);
+    printf("Free: %zu bytes\n", free_bytes);
+    printf("Largest free block: %zu bytes\n", largest_free);
+}
+
 void allocator_dump(const Allocator *allocator)
 {
     const char *data;
@@ -236,11 +280,11 @@ void allocator_dump(const Allocator *allocator)
         return;
 
     data = (const char *)allocator->memory + allocator->data_offset;
-    puts("Memory blocks:");
+    puts("Memory blocks [offset | usable size]:");
     while (offset < allocator->data_size)
     {
         const Block *block = (const Block *)(data + offset);
-        printf("  offset=%4zu size=%4zu %s\n", offset, block->size,
+        printf("  [%4zu | %4zu] %s\n", offset, block->size - HEADER_SIZE,
             block->free ? "free" : "occupied");
         offset += block->size;
     }
